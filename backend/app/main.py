@@ -6,7 +6,7 @@ from .core.config import settings
 from .api import tasks, auth
 from .api.routes import chat
 
-from .db import get_session
+from .db import get_supabase_client
 from fastapi import Depends
 from .models import user, task # Import models to register them with SQLModel
 
@@ -53,7 +53,7 @@ async def health_check():
 @app.get("/test-db")
 async def test_db():
     try:
-        from .db import supabase_client
+        supabase_client = await get_supabase_client()
         # Test the Supabase connection by making a simple request
         response = supabase_client.table("todos").select("*").limit(1).execute()
         return {"status": "ok", "db": "supabase connected"}
