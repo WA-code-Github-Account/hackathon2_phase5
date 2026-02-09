@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { TodoCard } from '@/components/todo/TodoCard';
+import { TodoForm } from '@/components/todo/TodoForm';
 import type { Todo } from '@/lib/types';
 import { SkeletonCard } from '@/components/ui/SkeletonCard';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -12,7 +13,7 @@ import { useToast } from '@/components/ui/Toast';
 import { cn } from '@/lib/utils';
 import { getTodos, createTodo, updateTodo, deleteTodo, toggleTodoComplete } from '@/lib/api';
 import { useChatContext } from '@/components/chatbot/ChatProvider';
-import { Plus, Sparkles, Layout, CheckCircle2, ListTodo, Calendar, Clock, ArrowRight, X } from 'lucide-react';
+import { Plus, Sparkles, Layout, CheckCircle2, ListTodo, Calendar, Clock, ArrowRight, X, Search, Filter, SortAsc, Tag, RotateCcw } from 'lucide-react';
 import Hero from '@/components/layout/Hero';
 
 export default function DashboardPage() {
@@ -20,13 +21,26 @@ export default function DashboardPage() {
   const [loading, setLoading] = React.useState(true);
   const [showAddModal, setShowAddModal] = React.useState(false);
   const [editingTodo, setEditingTodo] = React.useState<Todo | null>(null);
-  const [formData, setFormData] = React.useState({ title: '', description: '' });
+  const [searchTerm, setSearchTerm] = React.useState('');
+  const [filterPriority, setFilterPriority] = React.useState<'all' | 'low' | 'medium' | 'high'>('all');
+  const [filterStatus, setFilterStatus] = React.useState<'all' | 'pending' | 'in_progress' | 'completed'>('all');
+  const [filterTags, setFilterTags] = React.useState<string>('');
+  const [sortBy, setSortBy] = React.useState<'date' | 'priority'>('date');
+  const [sortOrder, setSortOrder] = React.useState<'asc' | 'desc'>('desc');
   const [userName, setUserName] = React.useState('');
   const router = useRouter();
   const { addToast } = useToast();
   const { chatState } = useChatContext();
 
   React.useEffect(() => {
+    // Check if user is authenticated first
+    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+    if (!token) {
+      // Redirect to sign-in if not authenticated
+      router.push('/auth/sign-in');
+      return;
+    }
+
     if (typeof window !== 'undefined') {
       const name = localStorage.getItem('user_name');
       if (name) setUserName(name);
@@ -39,6 +53,11 @@ export default function DashboardPage() {
         setTodos(data);
       } catch (error) {
         console.error('Failed to fetch todos:', error);
+        // If unauthorized, redirect to sign-in
+        if (error instanceof Error && error.message.includes('401')) {
+          router.push('/auth/sign-in');
+          return;
+        }
         addToast({
           type: 'error',
           message: 'Failed to load tasks',
@@ -49,21 +68,73 @@ export default function DashboardPage() {
     };
 
     fetchTodos();
-  }, [addToast, chatState.refreshTrigger]);
+  }, [addToast, chatState.refreshTrigger, router]);
 
-  const handleAddTodo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formData.title.trim()) return;
+  // Filter and sort todos
+  const filteredAndSortedTodos = React.useMemo(() => {
+    let result = [...todos];
 
+    // Apply search filter
+    if (searchTerm) {
+      result = result.filter(todo => 
+        todo.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (todo.description && todo.description.toLowerCase().includes(searchTerm.toLowerCase()))
+      );
+    }
+
+    // Apply priority filter
+    if (filterPriority !== 'all') {
+      result = result.filter(todo => todo.priority === filterPriority);
+    }
+
+    // Apply status filter
+    if (filterStatus !== 'all') {
+      result = result.filter(todo => todo.status === filterStatus);
+    }
+
+    // Apply tags filter
+    if (filterTags) {
+      const tagFilters = filterTags.split(',').map(tag => tag.trim().toLowerCase());
+      result = result.filter(todo => 
+        todo.tags && todo.tags.some(tag => 
+          tagFilters.some(filter => tag.toLowerCase().includes(filter))
+        )
+      );
+    }
+
+    // Apply sorting
+    result.sort((a, b) => {
+      if (sortBy === 'date') {
+        const dateA = new Date(a.createdAt).getTime();
+        const dateB = new Date(b.createdAt).getTime();
+        return sortOrder === 'asc' ? dateA - dateB : dateB - dateA;
+      } else if (sortBy === 'priority') {
+        const priorityOrder = { high: 3, medium: 2, low: 1 };
+        const priorityA = priorityOrder[a.priority as 'low' | 'medium' | 'high'] || 0;
+        const priorityB = priorityOrder[b.priority as 'low' | 'medium' | 'high'] || 0;
+        return sortOrder === 'asc' ? priorityA - priorityB : priorityB - priorityA;
+      }
+      return 0;
+    });
+
+    return result;
+  }, [todos, searchTerm, filterPriority, filterStatus, filterTags, sortBy, sortOrder]);
+
+  const handleAddTodo = async (todoData: any) => {
     try {
       const newTodo = await createTodo({
-        title: formData.title,
-        description: formData.description,
+        title: todoData.title,
+        description: todoData.description,
         completed: false,
+        status: todoData.status || 'pending',
+        priority: todoData.priority || 'medium',
+        tags: todoData.tags || [],
+        dueDate: todoData.dueDate || undefined,
+        isRecurring: todoData.isRecurring || false,
+        recurrencePattern: todoData.recurrencePattern || 'weekly',
       });
       setTodos([newTodo, ...todos]);
       setShowAddModal(false);
-      setFormData({ title: '', description: '' });
       addToast({
         type: 'success',
         message: 'Task created successfully!',
@@ -80,22 +151,25 @@ export default function DashboardPage() {
 
   const handleEditTodo = (todo: Todo) => {
     setEditingTodo(todo);
-    setFormData({ title: todo.title, description: todo.description || '' });
   };
 
-  const handleUpdateTodo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingTodo || !formData.title.trim()) return;
+  const handleUpdateTodo = async (todoData: any) => {
+    if (!editingTodo) return;
 
     try {
       const updated = await updateTodo(editingTodo.id, {
-        title: formData.title,
-        description: formData.description,
+        title: todoData.title,
+        description: todoData.description,
         completed: editingTodo.completed,
+        status: todoData.status,
+        priority: todoData.priority,
+        tags: todoData.tags,
+        dueDate: todoData.dueDate,
+        isRecurring: todoData.isRecurring,
+        recurrencePattern: todoData.recurrencePattern,
       });
       setTodos(todos.map((todo) => (todo.id === updated.id ? updated : todo)));
       setEditingTodo(null);
-      setFormData({ title: '', description: '' });
       addToast({
         type: 'success',
         message: 'Task updated successfully',
@@ -218,13 +292,116 @@ export default function DashboardPage() {
           </div>
         </div>
 
+        {/* Filters and Search Bar */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+          {/* Search */}
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input
+              type="text"
+              placeholder="Search tasks..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="pl-10 h-12 rounded-xl bg-muted/30 text-base border-2 border-transparent focus:border-primary/50 transition-all shadow-inner font-medium"
+            />
+          </div>
+
+          {/* Priority Filter */}
+          <select
+            value={filterPriority}
+            onChange={(e) => setFilterPriority(e.target.value as any)}
+            className="h-12 rounded-xl bg-muted/30 text-base border-2 border-transparent focus:border-primary/50 transition-all shadow-inner font-bold appearance-none"
+          >
+            <option value="all">All Priorities</option>
+            <option value="low">Low Priority</option>
+            <option value="medium">Medium Priority</option>
+            <option value="high">High Priority</option>
+          </select>
+
+          {/* Status Filter */}
+          <select
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value as any)}
+            className="h-12 rounded-xl bg-muted/30 text-base border-2 border-transparent focus:border-primary/50 transition-all shadow-inner font-bold appearance-none"
+          >
+            <option value="all">All Statuses</option>
+            <option value="pending">Pending</option>
+            <option value="in_progress">In Progress</option>
+            <option value="completed">Completed</option>
+          </select>
+
+          {/* Tags Filter */}
+          <div className="relative">
+            <Tag className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input
+              type="text"
+              placeholder="Filter by tags..."
+              value={filterTags}
+              onChange={(e) => setFilterTags(e.target.value)}
+              className="pl-10 h-12 rounded-xl bg-muted/30 text-base border-2 border-transparent focus:border-primary/50 transition-all shadow-inner font-medium"
+            />
+          </div>
+        </div>
+
+        {/* Sorting Controls */}
+        <div className="flex flex-wrap items-center gap-4 mb-8">
+          <div className="flex items-center gap-2">
+            <SortAsc className="w-4 h-4 text-muted-foreground" />
+            <span className="text-sm font-bold opacity-70">Sort by:</span>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setSortBy('date')}
+              className={`px-4 py-2 rounded-full text-sm font-bold transition-all ${
+                sortBy === 'date' 
+                  ? 'bg-primary text-white shadow-lg shadow-primary/30' 
+                  : 'bg-muted/30 text-foreground/70 hover:bg-muted/50'
+              }`}
+            >
+              Date
+            </button>
+            <button
+              onClick={() => setSortBy('priority')}
+              className={`px-4 py-2 rounded-full text-sm font-bold transition-all ${
+                sortBy === 'priority' 
+                  ? 'bg-primary text-white shadow-lg shadow-primary/30' 
+                  : 'bg-muted/30 text-foreground/70 hover:bg-muted/50'
+              }`}
+            >
+              Priority
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setSortOrder('asc')}
+              className={`px-3 py-2 rounded-full text-xs font-bold transition-all ${
+                sortOrder === 'asc' 
+                  ? 'bg-primary text-white shadow-lg shadow-primary/30' 
+                  : 'bg-muted/30 text-foreground/70 hover:bg-muted/50'
+              }`}
+            >
+              Ascending
+            </button>
+            <button
+              onClick={() => setSortOrder('desc')}
+              className={`px-3 py-2 rounded-full text-xs font-bold transition-all ${
+                sortOrder === 'desc' 
+                  ? 'bg-primary text-white shadow-lg shadow-primary/30' 
+                  : 'bg-muted/30 text-foreground/70 hover:bg-muted/50'
+              }`}
+            >
+              Descending
+            </button>
+          </div>
+        </div>
+
         {/* Tasks Section Header */}
         <div className="flex items-center justify-between mb-10 animate-welcome" style={{ animationDelay: '0.2s' }}>
           <div className="flex items-center gap-4">
             <h3 className="text-2xl font-black tracking-tighter">Current Objectives</h3>
             <div className="h-2 w-2 rounded-full bg-primary animate-pulse" />
             <span className="px-4 py-1 bg-muted/50 rounded-full text-foreground text-[10px] font-black tracking-[0.2em] border border-ui-border/20">
-              {todos.length} REGISTRY
+              {filteredAndSortedTodos.length} REGISTRY
             </span>
           </div>
         </div>
@@ -239,7 +416,7 @@ export default function DashboardPage() {
         )}
 
         {/* Empty State */}
-        {!loading && todos.length === 0 && (
+        {!loading && filteredAndSortedTodos.length === 0 && (
           <div className="animate-welcome" style={{ animationDelay: '0.3s' }}>
             <EmptyState
               type="no-todos"
@@ -254,9 +431,9 @@ export default function DashboardPage() {
         )}
 
         {/* Todo List Grid */}
-        {!loading && todos.length > 0 && (
+        {!loading && filteredAndSortedTodos.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-            {todos.map((todo, index) => (
+            {filteredAndSortedTodos.map((todo, index) => (
               <div
                 key={todo.id}
                 className="animate-welcome"
@@ -283,7 +460,6 @@ export default function DashboardPage() {
             onClick={() => {
               setShowAddModal(false);
               setEditingTodo(null);
-              setFormData({ title: '', description: '' });
             }}
           />
           <div className="relative glass-premium w-full max-w-xl rounded-[3.5rem] p-10 md:p-14 border border-white/20 shadow-[0_50px_100px_rgba(0,0,0,0.4)] animate-in zoom-in-95 duration-500">
@@ -303,7 +479,6 @@ export default function DashboardPage() {
                 onClick={() => {
                   setShowAddModal(false);
                   setEditingTodo(null);
-                  setFormData({ title: '', description: '' });
                 }}
                 className="w-12 h-12 rounded-2xl hover:bg-muted transition-all duration-300 flex items-center justify-center group active:scale-90"
               >
@@ -311,56 +486,15 @@ export default function DashboardPage() {
               </button>
             </div>
 
-            <form onSubmit={editingTodo ? handleUpdateTodo : handleAddTodo} className="space-y-8">
-              <div className="space-y-3">
-                <label className="text-[10px] font-black opacity-40 uppercase tracking-[0.4em] pl-1">Objective Title</label>
-                <Input
-                  type="text"
-                  value={formData.title}
-                  onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                  placeholder="Task identification..."
-                  autoFocus
-                  required
-                  className="h-16 rounded-2xl bg-muted/30 text-xl border-2 border-transparent focus:border-primary/50 transition-all shadow-inner font-bold"
-                />
-              </div>
-
-              <div className="space-y-3">
-                <label className="text-[10px] font-black opacity-40 uppercase tracking-[0.4em] pl-1">Functional Description</label>
-                <textarea
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  placeholder="Additional parameters (optional)..."
-                  rows={4}
-                  className="w-full rounded-2xl px-6 py-5 bg-muted/30 text-lg border-2 border-transparent focus:border-primary/50 transition-all resize-none outline-none shadow-inner font-medium placeholder:opacity-50"
-                />
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-4 pt-6">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  fullWidth
-                  onClick={() => {
-                    setShowAddModal(false);
-                    setEditingTodo(null);
-                    setFormData({ title: '', description: '' });
-                  }}
-                  className="h-16 rounded-[1.75rem] font-black text-sm uppercase tracking-widest border-ui-border/20 glass-premium"
-                >
-                  Discard
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  fullWidth
-                  className="h-16 rounded-[1.75rem] font-black text-sm uppercase tracking-widest shadow-[0_20px_40px_rgba(var(--primary),0.3)] group"
-                >
-                  {editingTodo ? 'Deploy Update' : 'Initialize Task'}
-                  <ArrowRight className="ml-2 w-5 h-5 group-hover:translate-x-1 transition-transform" />
-                </Button>
-              </div>
-            </form>
+            <TodoForm
+              initialValues={editingTodo || undefined}
+              onSubmit={editingTodo ? handleUpdateTodo : handleAddTodo}
+              onCancel={() => {
+                setShowAddModal(false);
+                setEditingTodo(null);
+              }}
+              isEditing={!!editingTodo}
+            />
           </div>
         </div>
       )}

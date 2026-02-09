@@ -4,7 +4,7 @@ import * as React from 'react';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/utils';
 import type { Todo } from '@/lib/types';
-import { CheckCircle2, Trash2, Edit3, Calendar, Clock } from 'lucide-react';
+import { CheckCircle2, Trash2, Edit3, Calendar, Clock, Tag, RotateCcw } from 'lucide-react';
 
 export interface TodoCardProps {
   todo: Todo;
@@ -30,6 +30,33 @@ const TodoCard = ({ todo, onToggle, onDelete, onEdit, index = 0 }: TodoCardProps
 
   const handleEdit = () => {
     onEdit(todo);
+  };
+
+  // Format priority for display
+  const getPriorityColor = (priority: 'low' | 'medium' | 'high') => {
+    switch (priority) {
+      case 'high':
+        return 'bg-red-500/20 text-red-500 border-red-500/30';
+      case 'medium':
+        return 'bg-yellow-500/20 text-yellow-500 border-yellow-500/30';
+      case 'low':
+        return 'bg-green-500/20 text-green-500 border-green-500/30';
+      default:
+        return 'bg-gray-500/20 text-gray-500 border-gray-500/30';
+    }
+  };
+
+  // Format status for display
+  const getStatusColor = (status: string) => {
+    switch (status?.toLowerCase()) {
+      case 'completed':
+        return 'bg-emerald-500/20 text-emerald-500 border-emerald-500/30';
+      case 'in_progress':
+        return 'bg-blue-500/20 text-blue-500 border-blue-500/30';
+      case 'pending':
+      default:
+        return 'bg-gray-500/20 text-gray-500 border-gray-500/30';
+    }
   };
 
   return (
@@ -88,11 +115,56 @@ const TodoCard = ({ todo, onToggle, onDelete, onEdit, index = 0 }: TodoCardProps
         {/* Description */}
         {todo.description && (
           <p className={cn(
-            'body text-sm mb-6 line-clamp-2 opacity-70 group-hover:opacity-100 transition-opacity',
+            'body text-sm mb-4 line-clamp-2 opacity-70 group-hover:opacity-100 transition-opacity',
             todo.completed && 'line-through opacity-40'
           )}>
             {todo.description}
           </p>
+        )}
+
+        {/* Priority Badge */}
+        {todo.priority && (
+          <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border ${getPriorityColor(todo.priority)}`}>
+            {todo.priority.charAt(0).toUpperCase() + todo.priority.slice(1)}
+          </div>
+        )}
+
+        {/* Status Badge */}
+        {todo.status && (
+          <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border mt-2 ${getStatusColor(todo.status)}`}>
+            {todo.status.charAt(0).toUpperCase() + todo.status.replace(/_/g, ' ').slice(1)}
+          </div>
+        )}
+
+        {/* Due Date */}
+        {todo.dueDate && (
+          <div className="flex items-center gap-2 mt-3 text-xs opacity-70">
+            <Calendar className="w-3.5 h-3.5" />
+            <span>Due: {new Date(todo.dueDate).toLocaleDateString()}</span>
+          </div>
+        )}
+
+        {/* Recurring Task Indicator */}
+        {todo.isRecurring && todo.recurrencePattern && (
+          <div className="flex items-center gap-2 mt-2 text-xs opacity-70">
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Repeats: {todo.recurrencePattern}</span>
+          </div>
+        )}
+
+        {/* Tags */}
+        {todo.tags && todo.tags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mt-3">
+            {todo.tags.map((tag, idx) => (
+              <span 
+                key={idx} 
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium bg-primary/10 text-primary border border-primary/20"
+              >
+                <Tag className="w-2.5 h-2.5" />
+                {tag}
+              </span>
+            ))}
+          </div>
         )}
 
         {/* Footer info */}

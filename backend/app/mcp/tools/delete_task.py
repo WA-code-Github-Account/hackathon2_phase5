@@ -1,51 +1,47 @@
 from typing import Dict, Any
-from sqlmodel import Session, select, delete
+from supabase import Client
 from uuid import UUID
 
 
-async def delete_task(user_id: str, task_id: int, db = None) -> Dict[str, Any]:
+async def delete_task(user_id: str, task_id: UUID, supabase: Client = None) -> Dict[str, Any]:
     """
     MCP tool to delete a task for the user.
 
     Args:
         user_id: The ID of the user who owns the task
         task_id: The ID of the task to delete
-        db: Async database session (passed by the caller)
+        supabase: Supabase client instance
 
     Returns:
         Dict containing information about the deleted task
     """
-    from app.models.task import Task
-    from sqlmodel import select
-
     try:
         # Find the specific task for this user (enforce isolation)
-        query = select(Task).where(Task.id == task_id, Task.user_id == user_id)
-        result = await db.execute(query)
-        task = result.scalar_one_or_none()
-
-        if not task:
+        response = supabase.table("todos").select("*").eq("id", str(task_id)).eq("user_id", str(user_id)).execute()
+        
+        if not response.data:
             raise ValueError(f"Task with ID {task_id} not found for user {user_id}")
 
         # Store task data before deletion for return
+        task = response.data[0]
         task_data = {
-            "id": task.id,
-            "title": task.title,
-            "description": task.description,
-            "status": task.status,
-            "user_id": task.user_id,
-            "created_at": task.created_at.isoformat() if task.created_at else None,
-            "updated_at": task.updated_at.isoformat() if task.updated_at else None
+            "id": task.get("id"),
+            "title": task.get("title"),
+            "description": task.get("description"),
+            "status": task.get("status"),
+            "priority": task.get("priority"),
+            "user_id": task.get("user_id"),
+            "completed": task.get("completed", False),
+            "created_at": task.get("created_at"),
+            "updated_at": task.get("updated_at")
         }
 
         # Delete the task
-        await db.delete(task)
-        await db.commit()
+        delete_response = supabase.table("todos").delete().eq("id", str(task_id)).eq("user_id", str(user_id)).execute()
 
         return {
             "message": "Task deleted successfully",
             "deleted_task": task_data
         }
     except Exception as e:
-        await db.rollback()
         raise e

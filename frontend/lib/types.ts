@@ -13,6 +13,12 @@ export interface Todo {
   title: string;
   description?: string;
   completed: boolean;
+  status: string; // pending, in_progress, completed
+  priority: 'low' | 'medium' | 'high'; // low, medium, high
+  tags?: string[]; // Array of tag strings
+  dueDate?: string; // ISO date string
+  isRecurring: boolean; // Whether the task repeats
+  recurrencePattern?: 'daily' | 'weekly' | 'monthly'; // How often it repeats
   createdAt: string; // ISO date string
   updatedAt: string; // ISO date string
   userId: string;
@@ -47,12 +53,24 @@ export interface CreateTodoRequest {
   title: string;
   description?: string;
   completed?: boolean;
+  status?: string;
+  priority?: 'low' | 'medium' | 'high';
+  tags?: string[];
+  dueDate?: string;
+  isRecurring?: boolean;
+  recurrencePattern?: 'daily' | 'weekly' | 'monthly';
 }
 
 export interface UpdateTodoRequest {
   title?: string;
   description?: string;
   completed?: boolean;
+  status?: string;
+  priority?: 'low' | 'medium' | 'high';
+  tags?: string[];
+  dueDate?: string;
+  isRecurring?: boolean;
+  recurrencePattern?: 'daily' | 'weekly' | 'monthly';
 }
 
 export interface SignUpRequest {
@@ -70,6 +88,12 @@ export interface SignInRequest {
 export interface TodoFormValues {
   title: string;
   description?: string;
+  status?: string;
+  priority?: 'low' | 'medium' | 'high';
+  tags?: string;
+  dueDate?: string;
+  isRecurring?: boolean;
+  recurrencePattern?: 'daily' | 'weekly' | 'monthly';
 }
 
 export interface AuthFormValues {

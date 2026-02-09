@@ -1,102 +1,119 @@
-from fastapi import APIRouter, HTTPException, Query, status
-from sqlmodel import select
+from fastapi import APIRouter, HTTPException, Query, status, Depends
 from typing import List, Optional
+from uuid import UUID
 from ..models.task import Task, TaskCreate, TaskUpdate
 from .deps import SessionDep, CurrentUserDep
-
-from fastapi import APIRouter, HTTPException, Query, status
-from sqlmodel import select
-from typing import List, Optional
-from ..models.task import Task, TaskCreate, TaskUpdate
-from .deps import SessionDep, CurrentUserDep
+from supabase import Client
 
 router = APIRouter()
 
 @router.get("/", response_model=List[Task])
 async def list_tasks(
     current_user: CurrentUserDep,
-    session: SessionDep,
+    supabase: Client = Depends(SessionDep),
     status: Optional[str] = Query(None, regex="^(all|pending|completed)$")
 ):
-    query = select(Task).where(Task.user_id == current_user)
-
+    query = supabase.table("todos").select("*").eq("user_id", str(current_user))
+    
     if status == "pending":
-        query = query.where(Task.completed == False)
+        query = query.eq("status", "pending")
     elif status == "completed":
-        query = query.where(Task.completed == True)
+        query = query.eq("status", "completed")
 
-    results = await session.execute(query)
-    return results.scalars().all()
+    response = query.execute()
+    tasks = [Task(**task_data) for task_data in response.data]
+    return tasks
 
 @router.post("/", response_model=Task, status_code=status.HTTP_201_CREATED)
 async def create_task(
     current_user: CurrentUserDep,
     task_in: TaskCreate,
-    session: SessionDep
+    supabase: Client = Depends(SessionDep)
 ):
-    task = Task(**task_in.model_dump(), user_id=current_user)
-    session.add(task)
-    await session.commit()
-    await session.refresh(task)
-    return task
+    task_data = task_in.model_dump()
+    task_data["user_id"] = str(current_user)
+    
+    response = supabase.table("todos").insert(task_data).execute()
+    
+    if response.data:
+        return Task(**response.data[0])
+    else:
+        raise HTTPException(status_code=500, detail="Failed to create task")
 
 @router.get("/{id}", response_model=Task)
 async def get_task(
-    id: int,
+    id: UUID,
     current_user: CurrentUserDep,
-    session: SessionDep
+    supabase: Client = Depends(SessionDep)
 ):
-    task = await session.get(Task, id)
-    if not task or task.user_id != current_user:
+    response = supabase.table("todos").select("*").eq("id", str(id)).eq("user_id", str(current_user)).execute()
+    
+    if not response.data:
         raise HTTPException(status_code=404, detail="Task not found")
-    return task
+        
+    return Task(**response.data[0])
 
 @router.put("/{id}", response_model=Task)
 async def update_task(
-    id: int,
+    id: UUID,
     current_user: CurrentUserDep,
     task_in: TaskUpdate,
-    session: SessionDep
+    supabase: Client = Depends(SessionDep)
 ):
-    task = await session.get(Task, id)
-    if not task or task.user_id != current_user:
+    # Check if task exists and belongs to user
+    response = supabase.table("todos").select("*").eq("id", str(id)).eq("user_id", str(current_user)).execute()
+    
+    if not response.data:
         raise HTTPException(status_code=404, detail="Task not found")
-
+    
+    # Prepare update data
     update_data = task_in.model_dump(exclude_unset=True)
-    for key, value in update_data.items():
-        setattr(task, key, value)
-
-    session.add(task)
-    await session.commit()
-    await session.refresh(task)
-    return task
+    
+    # Perform update
+    response = supabase.table("todos").update(update_data).eq("id", str(id)).eq("user_id", str(current_user)).execute()
+    
+    if response.data:
+        return Task(**response.data[0])
+    else:
+        raise HTTPException(status_code=500, detail="Failed to update task")
 
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_task(
-    id: int,
+    id: UUID,
     current_user: CurrentUserDep,
-    session: SessionDep
+    supabase: Client = Depends(SessionDep)
 ):
-    task = await session.get(Task, id)
-    if not task or task.user_id != current_user:
+    # Check if task exists and belongs to user
+    response = supabase.table("todos").select("*").eq("id", str(id)).eq("user_id", str(current_user)).execute()
+    
+    if not response.data:
         raise HTTPException(status_code=404, detail="Task not found")
-
-    await session.delete(task)
-    await session.commit()
+    
+    # Delete the task
+    supabase.table("todos").delete().eq("id", str(id)).eq("user_id", str(current_user)).execute()
+    
     return None
 
 @router.patch("/{id}/complete", response_model=Task)
 async def toggle_complete(
-    id: int,
+    id: UUID,
     current_user: CurrentUserDep,
-    session: SessionDep
+    supabase: Client = Depends(SessionDep)
 ):
-    task = await session.get(Task, id)
-    if not task or task.user_id != current_user:
+    # Check if task exists and belongs to user
+    response = supabase.table("todos").select("*").eq("id", str(id)).eq("user_id", str(current_user)).execute()
+    
+    if not response.data:
         raise HTTPException(status_code=404, detail="Task not found")
-
-    task.completed = not task.completed
-    session.add(task)
-    await session.commit()
-    await session.refresh(task)
-    return task
+    
+    # Toggle the completed status
+    current_task = response.data[0]
+    new_completed_status = not current_task.get('completed', False)
+    
+    # Update the task
+    update_response = supabase.table("todos").update({"completed": new_completed_status}).eq("id", str(id)).eq("user_id", str(current_user)).execute()
+    
+    if update_response.data:
+        return Task(**update_response.data[0])
+    else:
+        raise HTTPException(status_code=500, detail="Failed to update task completion status")

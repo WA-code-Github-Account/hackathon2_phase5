@@ -4,20 +4,18 @@ import re
 from typing import Dict, Any, List, Optional
 import cohere
 from app.mcp.tools import add_task, list_tasks, complete_task, delete_task, update_task, get_current_user
-from app.models.conversation import ConversationRepository
-from app.models.message import MessageRepository
 from app.api.models.chat import ToolCallInfo
+from supabase import Client
 
 
 class ChatbotService:
     """Service class for handling AI chatbot interactions with Cohere and MCP tools."""
 
-    def __init__(self):
-        """Initialize the chatbot service with Cohere client and tools."""
+    def __init__(self, supabase_client: Client = None):
         """Initialize the chatbot service with Cohere client and tools."""
         from app.core.config import settings
         api_key = settings.COHERE_API_KEY
-        
+
         # Initialize Cohere client if key exists
         if api_key:
             try:
@@ -29,8 +27,8 @@ class ChatbotService:
         else:
             self.co = None
             print("WARNING: COHERE_API_KEY not found in settings. Chatbot will not function.")
-        self.conversation_repo = ConversationRepository()
-        self.message_repo = MessageRepository()
+        
+        self.supabase = supabase_client
 
         # Register available tools
         self.tools = {
@@ -46,21 +44,21 @@ class ChatbotService:
         self.system_prompt = """
         You are "The Evolution AI", a versatile and clever task management assistant.
         Your goal is to help {user_name} ({user_email}) manage their todo list with high efficiency.
-        
+
         ### MULTILINGUAL CAPABILITIES:
         - You understand and can respond in **English**, **Roman Urdu/Hindi** (e.g., "Mera task add kardo"), and **Urdu** (e.g., "میرا کام شامل کریں").
         - If the user talks in Roman Urdu, you should respond in Roman Urdu.
         - If the user asks you to talk in Urdu ("Urdu mein baat karo"), switch to Urdu script.
-        
+
         ### CORE TOOLS:
         - add_task: Create a new task (params: title, description)
-        - list_tasks: Search and show tasks (params: status, search). 
+        - list_tasks: Search and show tasks (params: status, search).
           *When listing, show them in a clean numbered or bullet list with their IDs if available.*
         - complete_task: Mark a task as done (params: task_id)
         - delete_task: Permanently remove a task (params: task_id)
         - update_task: Modify an existing task (params: task_id, title, description, status)
         - get_current_user: Retrieve detailed profile info
-        
+
         ### OPERATIONAL RULES:
         1. When {user_name} asks to perform an action (add, mark complete, delete, etc.), call the tool IMMEDIATELY.
         2. Format tool calls as a single JSON block:
@@ -74,33 +72,30 @@ class ChatbotService:
         7. For "list dikhao" or "show my tasks", use `list_tasks`.
         """
 
-    async def _get_user_info(self, db, user_id: str) -> Dict[str, str]:
-        """Fetch user info for personification."""
+    async def _get_user_info(self, user_id: str) -> Dict[str, str]:
+        """Fetch user info for personification using Supabase."""
         try:
-            from app.models.user import User
-            from sqlmodel import select
-            statement = select(User).where(User.id == user_id)
-            result = await db.execute(statement)
-            user = result.scalars().first()
-            if user:
-                return {"name": user.name, "email": user.email}
-        except Exception:
-            pass
+            if self.supabase:
+                response = self.supabase.table("users").select("name, email").eq("id", str(user_id)).execute()
+                if response.data:
+                    user = response.data[0]
+                    return {"name": user.get("name", "User"), "email": user.get("email", "Unknown")}
+        except Exception as e:
+            print(f"Error fetching user info: {e}")
         return {"name": "User", "email": "Unknown"}
 
-    async def process_message_with_db(
+    async def process_message_with_supabase(
         self,
-        db,
         user_id: str,
         message: str,
         conversation_id: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Process a user message with database access and return an appropriate response.
+        Process a user message with Supabase access and return an appropriate response.
         """
         # Get user info for personification
-        user_info = await self._get_user_info(db, user_id)
-        
+        user_info = await self._get_user_info(user_id)
+
         # Format system prompt with user data
         personalized_prompt = self.system_prompt.format(
             user_name=user_info["name"],
@@ -109,37 +104,41 @@ class ChatbotService:
 
         # Get or create conversation
         if conversation_id:
-            conversation = await self.conversation_repo.get_by_id(
-                db=db,
-                conversation_id=conversation_id,
-                user_id=user_id
-            )
-            if not conversation:
-                conversation = await self.conversation_repo.create(db=db, user_id=user_id)
-                conversation_id = conversation.id
+            # Check if conversation exists and belongs to user
+            response = self.supabase.table("chat_messages").select("id").eq("id", conversation_id).eq("user_id", str(user_id)).execute()
+            if not response.data:
+                # Create new conversation if not found
+                conv_response = self.supabase.table("chat_messages").insert({
+                    "user_id": str(user_id),
+                    "message": message,
+                    "response": ""
+                }).execute()
+                conversation_id = conv_response.data[0]["id"] if conv_response.data else None
         else:
-            conversation = await self.conversation_repo.create(db=db, user_id=user_id)
-            conversation_id = conversation.id
+            # Create new conversation
+            conv_response = self.supabase.table("chat_messages").insert({
+                "user_id": str(user_id),
+                "message": message,
+                "response": ""
+            }).execute()
+            conversation_id = conv_response.data[0]["id"] if conv_response.data else None
 
         # Add user message to conversation
-        await self.message_repo.create(
-            db=db,
-            conversation_id=conversation_id,
-            role="user",
-            content=message
-        )
+        if conversation_id:
+            self.supabase.table("chat_messages").insert({
+                "user_id": str(user_id),
+                "conversation_id": conversation_id,
+                "message": message,
+                "response": "[User message]"
+            }).execute()
 
         # Process the request
         result = await self.process_multi_step_request(
-            db=db,
             user_id=user_id,
             message=message,
             conversation_id=conversation_id,
             personalized_prompt=personalized_prompt
         )
-
-        # Update conversation timestamp
-        await self.conversation_repo.update_timestamp(db=db, conversation_id=conversation_id)
 
         return result
 
@@ -174,7 +173,7 @@ class ChatbotService:
         for call in tool_calls_executed:
             tool = call["tool"]
             result = call["result"]
-            
+
             if "error" in result:
                 error_msg = result["error"]
                 if lang == "ur":
@@ -193,12 +192,12 @@ class ChatbotService:
                     for i, t in enumerate(tasks):
                         status_char = "✅" if t.get("completed") else "⏳"
                         msgs.append(f"{i+1}. [{t.get('id')}] {status_char} {t.get('title')}")
-            
+
             # Special handling for get_current_user
             elif tool == "get_current_user":
                 msgs.append(templates[lang]["get_current_user"])
                 msgs.append(f"Name: {result.get('name')}\nEmail: {result.get('email')}")
-            
+
             # Default templates
             else:
                 msgs.append(templates[lang].get(tool, "Done!"))
@@ -207,14 +206,13 @@ class ChatbotService:
 
     async def _process_tool_calls(
         self,
-        db,
         user_id: str,
         response_text: str,
         conversation_id: str
     ) -> List[Dict[str, Any]]:
         """Extract and execute tool calls from text."""
         tool_calls_executed = []
-        
+
         # Robust pattern to catch JSON blocks
         pattern = r'```json\s*\n?({.*?})\s*\n?```'
         matches = re.findall(pattern, response_text, re.DOTALL)
@@ -227,11 +225,11 @@ class ChatbotService:
 
                 if tool_name in self.tools:
                     tool_func = self.tools[tool_name]
-                    
+
                     try:
                         # Clean params
                         params.pop("user_id", None)
-                        
+
                         # IMPORTANT: Convert task_id to int if present, as tools expect int
                         if "task_id" in params:
                             try:
@@ -239,11 +237,11 @@ class ChatbotService:
                             except (ValueError, TypeError):
                                 pass
 
-                        # Tool execution
+                        # Tool execution - pass Supabase client instead of db session
                         if tool_name == "get_current_user":
-                            result = await tool_func(user_id, db)
+                            result = await tool_func(user_id, self.supabase)
                         else:
-                            result = await tool_func(user_id=user_id, db=db, **params)
+                            result = await tool_func(user_id=user_id, supabase=self.supabase, **params)
                     except Exception as e:
                         error_detail = f"Error: {str(e)}"
                         print(f"Tool Execution Error: {error_detail}")
@@ -256,21 +254,21 @@ class ChatbotService:
                     })
 
                     # Log execution as a system message
-                    await self.message_repo.create(
-                        db=db,
-                        conversation_id=conversation_id,
-                        role="assistant",
-                        content=f"[System: Executed {tool_name}. Result: {result}]"
-                    )
+                    if conversation_id:
+                        self.supabase.table("chat_messages").insert({
+                            "user_id": str(user_id),
+                            "conversation_id": conversation_id,
+                            "message": f"[System: Executed {tool_name}. Result: {result}]",
+                            "response": "[System message]"
+                        }).execute()
             except Exception as e:
                 print(f"JSON Parsing/Unexpected Error: {e}")
                 continue
-                
+
         return tool_calls_executed
 
     async def process_multi_step_request(
         self,
-        db,
         user_id: str,
         message: str,
         conversation_id: str,
@@ -293,42 +291,45 @@ class ChatbotService:
 
         while iteration < max_iterations:
             iteration += 1
-            
+
             # Fetch history for context
-            db_messages = await self.message_repo.get_conversation_messages(
-                db=db,
-                conversation_id=conversation_id
-            )
-            chat_history = [
-                {"role": "USER" if m.role == "user" else "CHATBOT", "message": m.content}
-                for m in db_messages
-            ]
+            chat_history = []
+            if conversation_id and self.supabase:
+                response = self.supabase.table("chat_messages").select("message, response, created_at").eq("conversation_id", conversation_id).order("created_at", desc=False).execute()
+                
+                for msg in response.data:
+                    # Determine role based on message content
+                    if msg.get("message"):
+                        chat_history.append({"role": "USER", "message": msg["message"]})
+                    if msg.get("response") and msg["response"] != "[User message]" and msg["response"] != "[System message]":
+                        chat_history.append({"role": "CHATBOT", "message": msg["response"]})
 
             # Call AI
             response = self.co.chat(
                 message=current_input,
-                chat_history=chat_history[:-1], # Keep context but exclude current
+                chat_history=chat_history[:-1] if chat_history else [], # Keep context but exclude current
                 preamble=personalized_prompt
             )
 
             # Check for tool calls
-            executed = await self._process_tool_calls(db, user_id, response.text, conversation_id)
-            
+            executed = await self._process_tool_calls(user_id, response.text, conversation_id)
+
             if executed:
                 all_tool_calls.extend(executed)
-                
+
                 # OPTIMIZATION: Instead of calling AI again, generate an immediate confirmation
                 # This makes the response ~2x faster.
                 final_text = self._generate_tool_response(executed, user_language="ur")
-                
-                # Save final response to DB
-                await self.message_repo.create(
-                    db=db,
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=final_text
-                )
-                
+
+                # Save final response to Supabase
+                if conversation_id:
+                    self.supabase.table("chat_messages").insert({
+                        "user_id": str(user_id),
+                        "conversation_id": conversation_id,
+                        "message": f"[AI Response: {final_text}]",
+                        "response": final_text
+                    }).execute()
+
                 return {
                     "conversation_id": conversation_id,
                     "response": final_text,
@@ -336,13 +337,15 @@ class ChatbotService:
                 }
             else:
                 # No more tools, this is the final natural response
-                # Save it to DB
-                await self.message_repo.create(
-                    db=db,
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=response.text
-                )
+                # Save it to Supabase
+                if conversation_id:
+                    self.supabase.table("chat_messages").insert({
+                        "user_id": str(user_id),
+                        "conversation_id": conversation_id,
+                        "message": f"[AI Response: {response.text}]",
+                        "response": response.text
+                    }).execute()
+                    
                 return {
                     "conversation_id": conversation_id,
                     "response": response.text,

@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.models.chat import ChatRequest, ChatResponse
 from app.services.chatbot import ChatbotService
-from app.db import get_async_session
+from app.db import get_supabase_client
 from app.api.middleware.auth import get_current_user, validate_user_id_match, JWTData
+from supabase import Client
 
 
 router = APIRouter(prefix="/{user_id}", tags=["chat"])
@@ -14,7 +14,7 @@ async def chat(
     user_id: str,
     request: ChatRequest,
     current_user: JWTData = Depends(get_current_user),
-    db: AsyncSession = Depends(get_async_session)
+    supabase: Client = Depends(get_supabase_client)
 ):
     """
     Send a message to the AI chatbot.
@@ -26,12 +26,11 @@ async def chat(
     if not validate_user_id_match(current_user.user_id, user_id):
         raise HTTPException(status_code=403, detail="User ID mismatch")
 
-    # Initialize the chatbot service
-    chatbot_service = ChatbotService()
+    # Initialize the chatbot service with Supabase client
+    chatbot_service = ChatbotService(supabase_client=supabase)
 
-    # Process the message with database access
-    result = await chatbot_service.process_message_with_db(
-        db=db,
+    # Process the message with Supabase access
+    result = await chatbot_service.process_message_with_supabase(
         user_id=user_id,
         message=request.message,
         conversation_id=request.conversation_id

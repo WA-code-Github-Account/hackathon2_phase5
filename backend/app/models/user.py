@@ -1,11 +1,23 @@
-from sqlmodel import SQLModel, Field
-from typing import List, Optional
-from .base import TimestampMixin
+from pydantic import BaseModel, Field
+from typing import Optional
+from uuid import UUID
+from datetime import datetime
 
-import uuid
-
-class User(TimestampMixin, table=True):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
-    email: str = Field(unique=True, index=True)
+class User(BaseModel):
+    id: UUID
+    email: str
     name: Optional[str] = None
     hashed_password: str
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+class UserCreate(BaseModel):
+    email: str
+    name: Optional[str] = None
+    password: str  # Plain password before hashing
+
+class UserResponse(BaseModel):
+    id: UUID
+    email: str
+    name: Optional[str] = None
+    created_at: Optional[datetime] = None

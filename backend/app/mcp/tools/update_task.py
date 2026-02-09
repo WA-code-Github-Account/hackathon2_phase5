@@ -1,15 +1,16 @@
 from typing import Dict, Any, Optional
-from sqlmodel import Session, select
+from supabase import Client
 from uuid import UUID
 
 
 async def update_task(
     user_id: str,
-    task_id: int,
+    task_id: UUID,
     title: Optional[str] = None,
     description: Optional[str] = None,
     status: Optional[str] = None,
-    db = None
+    priority: Optional[str] = None,
+    supabase: Client = None
 ) -> Dict[str, Any]:
     """
     MCP tool to update a task for the user.
@@ -20,46 +21,49 @@ async def update_task(
         title: New title (optional)
         description: New description (optional)
         status: New status (optional)
-        db: Async database session (passed by the caller)
+        priority: New priority (optional)
+        supabase: Supabase client instance
 
     Returns:
         Dict containing the updated task information
     """
-    from app.models.task import Task
-    from sqlmodel import select
-
     try:
         # Find the specific task for this user (enforce isolation)
-        query = select(Task).where(Task.id == task_id, Task.user_id == user_id)
-        result = await db.execute(query)
-        task = result.scalar_one_or_none()
-
-        if not task:
+        response = supabase.table("todos").select("*").eq("id", str(task_id)).eq("user_id", str(user_id)).execute()
+        
+        if not response.data:
             raise ValueError(f"Task with ID {task_id} not found for user {user_id}")
 
-        # Update task fields if provided
+        # Prepare update data
+        update_data = {}
         if title is not None:
-            task.title = title
+            update_data["title"] = title
         if description is not None:
-            task.description = description
+            update_data["description"] = description
         if status is not None:
-            task.status = status
-            task.completed = (status.lower() == "completed")
+            update_data["status"] = status
+            update_data["completed"] = (status.lower() == "completed")
+        if priority is not None:
+            update_data["priority"] = priority
 
-        # Update the task in the database
-        db.add(task)
-        await db.commit()
-        await db.refresh(task)
+        # Update the task in Supabase
+        update_response = supabase.table("todos").update(update_data).eq("id", str(task_id)).eq("user_id", str(user_id)).execute()
 
-        return {
-            "id": task.id,
-            "title": task.title,
-            "description": task.description,
-            "status": task.status,
-            "user_id": task.user_id,
-            "created_at": task.created_at.isoformat() if task.created_at else None,
-            "updated_at": task.updated_at.isoformat() if task.updated_at else None
-        }
+        if update_response.data:
+            task = update_response.data[0]
+            return {
+                "id": task.get("id"),
+                "title": task.get("title"),
+                "description": task.get("description"),
+                "status": task.get("status"),
+                "priority": task.get("priority"),
+                "user_id": task.get("user_id"),
+                "completed": task.get("completed", False),
+                "created_at": task.get("created_at"),
+                "updated_at": task.get("updated_at")
+            }
+        else:
+            raise Exception(f"Failed to update task {task_id}")
+            
     except Exception as e:
-        await db.rollback()
         raise e

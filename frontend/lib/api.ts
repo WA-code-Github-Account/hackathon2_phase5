@@ -1,6 +1,8 @@
 import { Todo, CreateTodoRequest, UpdateTodoRequest } from './types';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8001/api';
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
+console.log('Environment API URL:', process.env.NEXT_PUBLIC_API_URL);
+console.log('Final API BASE URL:', API_BASE_URL);
 
 // Base API client with JWT handling
 class ApiClient {
@@ -213,6 +215,12 @@ class ApiClient {
       title: task.title,
       description: task.description,
       completed: task.completed,
+      status: task.status || 'pending',
+      priority: task.priority || 'medium',
+      tags: task.tags || [],
+      dueDate: task.due_date || undefined,
+      isRecurring: task.is_recurring || false,
+      recurrencePattern: task.recurrence_pattern || undefined,
       createdAt: task.created_at,
       updatedAt: task.updated_at,
       userId: task.user_id,
